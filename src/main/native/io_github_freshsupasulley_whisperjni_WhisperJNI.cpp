@@ -1,7 +1,6 @@
 #include <iostream>
 #include <cstring>
 #include <map>
-#include <queue>
 #include <jni.h>
 #include "io_github_freshsupasulley_whisperjni_WhisperJNI.h"
 #include "whisper.h"
