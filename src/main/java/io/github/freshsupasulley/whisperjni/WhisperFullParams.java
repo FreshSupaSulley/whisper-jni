@@ -10,7 +10,7 @@ public class WhisperFullParams {
 	/**
 	 * Whisper search strategy.
 	 */
-	private final int strategy;
+	private int strategy;
 	
 	/**
 	 * Number of thread, 0 for max cores
