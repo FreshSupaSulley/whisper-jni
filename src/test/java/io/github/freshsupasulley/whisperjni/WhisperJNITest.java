@@ -42,7 +42,7 @@ public class WhisperJNITest {
 	private static Path tempVAD;
 
 
-    public static String longestCommonSubsequence(String seq0, String seq1) {
+    private static String longestCommonSubsequence(String seq0, String seq1) {
         if (seq0 == null || seq0.isEmpty() || seq1 == null || seq1.isEmpty()) {
             return "";
         }
