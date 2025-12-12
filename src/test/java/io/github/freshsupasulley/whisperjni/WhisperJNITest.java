@@ -96,6 +96,17 @@ public class WhisperJNITest {
 		assertNotNull(ctx);
 		ctx.close();
 	}
+
+    @Test
+	public void testInitFromInputStream() throws IOException
+	{
+		var ctxState = whisper.init(Files.newInputStream(testModelPath));
+		assertNotNull(ctxState);
+		ctxState.close();
+        var ctxNoState = whisper.init(Files.newInputStream(testModelPath), null, false);
+		assertNotNull(ctxNoState);
+		ctxNoState.close();
+	}
 	
 	@Test
 	public void testInitNoState() throws IOException

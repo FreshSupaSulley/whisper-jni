@@ -1,10 +1,12 @@
 #include <iostream>
 #include <cstring>
+#include <queue>
 #include <map>
 #include <jni.h>
 #include "io_github_freshsupasulley_whisperjni_WhisperJNI.h"
 #include "whisper.h"
 #include "grammar-parser.h"
+
 
 std::map<int, whisper_context *> contextMap;
 std::map<int, whisper_state *> stateMap;
@@ -169,6 +171,19 @@ struct whisper_full_params newWhisperFullParams(JNIEnv *env, jobject jParams)
   return params;
 }
 
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
+  JNIEnv *env = NULL;
+  jint result = -1;
+
+  if (vm->GetEnv((void **) &env, JNI_VERSION_1_4) != JNI_OK) {
+    return result;
+  }
+
+  ggml_backend_load_all();
+  result = JNI_VERSION_1_4;
+  return result;
+}
+
 JNIEXPORT jint JNICALL Java_io_github_freshsupasulley_whisperjni_WhisperJNI_init(JNIEnv *env, jobject thisObject, jstring modelPath, jobject jParams)
 {
   const char *path = env->GetStringUTFChars(modelPath, NULL);
@@ -179,6 +194,63 @@ JNIEXPORT jint JNICALL Java_io_github_freshsupasulley_whisperjni_WhisperJNI_init
     return -1;
   }
   return insertModel(context);
+}
+
+JNIEXPORT jint JNICALL Java_io_github_freshsupasulley_whisperjni_WhisperJNI_initFromInputStream(JNIEnv *env, jobject thiz, jobject jInputStream, jobject jParams, jboolean initState)
+{
+    // Get InputStream class and read method
+    jclass inputStreamClass = env->FindClass("java/io/InputStream");
+    jmethodID readMethod = env->GetMethodID(inputStreamClass, "read", "([B)I");
+    jbyteArray buffer = env->NewByteArray(8192);
+
+    // Read all data from input stream into buffer
+    std::queue<uint8_t> model_data;
+    jint bytesRead;
+    // Read all data from FileInputStream into model_data
+    do {
+        bytesRead = env->CallIntMethod(jInputStream, readMethod, buffer);
+        if (bytesRead > 0) {
+            jbyte *bytes = env->GetByteArrayElements(buffer, nullptr);
+            // Append read bytes to model data vector
+            for (int i = 0; i < bytesRead; i++) {
+                model_data.push(reinterpret_cast<uint8_t *>(bytes)[i]);
+            }
+            env->ReleaseByteArrayElements(buffer, bytes, JNI_ABORT); // No need to copy back
+        }
+    } while (bytesRead != -1); // -1 indicates end of stream
+
+    // Clean up local references
+    env->DeleteLocalRef(buffer);
+    env->DeleteLocalRef(inputStreamClass);
+
+    // Check for empty model data
+    if (model_data.empty()) return -1;
+
+    whisper_model_loader loader = {};
+    loader.context = &model_data;
+    loader.read = [](void *ctx, void *output, size_t read_size) -> size_t {
+        std::queue<uint8_t> *ctx_queue = (std::queue<uint8_t> *) ctx;
+        size_t toRead = std::min(read_size, ctx_queue->size());
+        if (toRead > 0) {
+            for (size_t i = 0; i < toRead; i++) {
+                ((uint8_t *) output)[i] = ctx_queue->front();
+                ctx_queue->pop();
+            }
+        }
+        return toRead;
+    };
+    loader.eof = [](void *ctx) {
+        std::queue<uint8_t> *ctx_queue = (std::queue<uint8_t> *) ctx;
+        return ctx_queue->empty();
+    };
+    loader.close = [](void *ctx) {
+        std::queue<uint8_t> *ctx_queue = (std::queue<uint8_t> *) ctx;
+        while (!ctx_queue->empty()) {
+            ctx_queue->pop();
+        }
+    };
+    struct whisper_context *context = initState ? whisper_init_with_params(&loader, newWhisperContextParams(env, jParams)) : whisper_init_with_params_no_state(&loader, newWhisperContextParams(env, jParams));
+    return context ? insertModel(context) : -1;
 }
 
 JNIEXPORT jint JNICALL Java_io_github_freshsupasulley_whisperjni_WhisperJNI_initNoState(JNIEnv *env, jobject thisObject, jstring modelPath, jobject jParams)
@@ -283,7 +355,7 @@ JNIEXPORT jstring JNICALL Java_io_github_freshsupasulley_whisperjni_WhisperJNI_v
   // Don't confuse the compilier (didn't work on my machine but worked fine in gh actions)
   int numSamples = static_cast<int>(jNumSamples);
   whisper_vad_segments *segments = whisper_vad_segments_from_samples(vadCtx, params.vad_params, nativeSamples, numSamples);
-  
+
   if(!segments)
   {
     env->ReleaseFloatArrayElements(samples, nativeSamples, 0);
@@ -303,7 +375,7 @@ JNIEXPORT jstring JNICALL Java_io_github_freshsupasulley_whisperjni_WhisperJNI_v
     //return env->NewStringUTF("[no speech detected]");
     return NULL;
   }
-  
+
   // Calculate total samples for filtered audio
   int silence_samples = static_cast<int>(0.1f * WHISPER_SAMPLE_RATE);
   int total_samples = 0;
@@ -377,7 +449,7 @@ JNIEXPORT jstring JNICALL Java_io_github_freshsupasulley_whisperjni_WhisperJNI_v
     jclass exceptionClass = env->FindClass("java/lang/RuntimeException");
     env->ThrowNew(exceptionClass, "Transcription failed");
   }
-  
+
   // Cleanup
   env->ReleaseFloatArrayElements(samples, nativeSamples, 0);
   whisper_vad_free_segments(segments);
@@ -574,7 +646,7 @@ JNIEXPORT jint JNICALL Java_io_github_freshsupasulley_whisperjni_WhisperJNI_load
   catch (const std::exception &e)
   {
     env->ReleaseStringUTFChars(grammarText, grammarChars);
-    jclass exClass = env->FindClass("java/lang/IOException");
+    jclass exClass = env->FindClass("java/io/IOException");
     env->ThrowNew(exClass, e.what());
     return -1;
   }
@@ -631,6 +703,7 @@ static void whisper_log_proxy(enum ggml_log_level level, const char *text, void 
   jstring jMessage = env->NewStringUTF(text);
   if (!jMessage)
   {
+    env->DeleteLocalRef(loggerClass);
     jvm->DetachCurrentThread();
     return;
   }
